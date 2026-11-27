@@ -1012,45 +1012,34 @@ async def has_pending_daily_summary(check_date: str) -> bool:
 
         return await cursor.fetchone() is not None
 
-async def get_closing_summary_shops(summary_date: str):
-    """Состояние зарегистрированных магазинов на дату вечернего отчёта.
+CLOSING_REPORT_CUTOFF = "22:05"
 
-    Открытое отключение имеет приоритет. Если отключения нет, учитываем
-    утренний ответ: отсутствие ответа считается unknown.
-    """
+
+async def get_closing_summary_shops(summary_date: str):
+    """Возвращает магазины и отключения, продолжавшиеся на момент среза."""
+    cutoff = f"{summary_date}T{CLOSING_REPORT_CUTOFF}:00+03:00"
+
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""
-            SELECT
-                s.id,
-                s.code,
-                s.address,
-                sv.group_chat_id,
-                CASE
-                    WHEN EXISTS (
-                        SELECT 1
-                        FROM outages o
-                        WHERE o.shop_id = s.id
-                          AND o.ended_at IS NULL
-                    ) THEN 'off'
-                    WHEN dc.status IS NULL THEN 'unknown'
-                    ELSE 'on'
-                END AS status
+            SELECT s.code, s.address, sv.group_chat_id, outage.started_at AS outage_started_at
             FROM shops s
-            JOIN supervisors sv
-                ON sv.max_user_id = s.supervisor_id
-            LEFT JOIN daily_checks dc
-                ON dc.shop_id = s.id
-               AND dc.check_date = ?
+            JOIN supervisors sv ON sv.max_user_id = s.supervisor_id
+            LEFT JOIN outages outage ON outage.id = (
+                SELECT o.id
+                FROM outages o
+                WHERE o.shop_id = s.id
+                  AND julianday(o.started_at) <= julianday(?)
+                  AND (o.ended_at IS NULL OR julianday(o.ended_at) > julianday(?))
+                ORDER BY julianday(o.started_at) DESC, o.id DESC
+                LIMIT 1
+            )
             WHERE sv.is_active = 1
               AND EXISTS (
-                  SELECT 1
-                  FROM users u
-                  WHERE u.shop_id = s.id
-                    AND u.is_active = 1
+                  SELECT 1 FROM users u WHERE u.shop_id = s.id AND u.is_active = 1
               )
             ORDER BY sv.max_user_id, s.code
-        """, (summary_date,))
+        """, (cutoff, cutoff))
         return await cursor.fetchall()
 
 

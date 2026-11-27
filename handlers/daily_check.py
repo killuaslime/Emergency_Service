@@ -28,6 +28,7 @@ from database.database import (
     mark_daily_checks_summary_sent,
     has_pending_daily_summary,
     switch_power,
+    CLOSING_REPORT_CUTOFF,
     get_closing_summary_shops,
     has_daily_summary_been_sent,
     get_daily_summary_job,
@@ -377,27 +378,39 @@ async def send_daily_summary(bot, check_date: str):
             check_date, len(results)
         )
 
+CLOSING_REPORT_TITLE = "🌅Вечерний отчет🌅"
+
+
 def build_closing_summary(shops) -> str:
-    outages = [
-        f"❌ №{shop['code']}\n{shop['address']}\nЗакрыт без ЭЭ"
-        for shop in shops
-        if shop["status"] == "off"
-    ]
-    body = "\n\n".join(outages) if outages else "🟢 Все магазины закрылись со светом"
-    return f"Вечерний отчёт\n\n{body}"
+    outages = []
+    for shop in shops:
+        if shop["outage_started_at"] is None:
+            continue
+
+        started_at = datetime.fromisoformat(shop["outage_started_at"])
+        if started_at.tzinfo is not None:
+            started_at = started_at.astimezone(MOSCOW_TZ)
+
+        outages.append(
+            f"❌ №{shop['code']} {shop['address']}\n"
+            f"Отключение с {started_at:%H:%M} до {CLOSING_REPORT_CUTOFF}\n"
+            "Закрыт без ЭЭ"
+        )
+
+    return "\n\n".join(outages) if outages else "🟢 Все магазины закрылись со светом"
 
 
-async def send_closing_summary(bot, summary_date):
+async def send_closing_summary(bot, summary_date) -> bool:
     summary_type = "closing"
 
     if await has_daily_summary_been_sent(summary_date, summary_type):
-        return
+        return True
 
     shops = await get_closing_summary_shops(summary_date)
 
     if not shops:
         logging.warning("Нет магазинов для вечернего отчёта")
-        return
+        return True
 
     grouped = defaultdict(list)
 
@@ -413,7 +426,8 @@ async def send_closing_summary(bot, summary_date):
         payload = {
             "reports": reports_by_group,
             "sent_groups": [],
-            "format_version": 2,
+            "title_sent_groups": [],
+            "format_version": 3,
         }
         await save_daily_summary_job(
             summary_date,
@@ -428,17 +442,18 @@ async def send_closing_summary(bot, summary_date):
     )
 
     if not claimed:
-        return
+        return False
 
     job = await get_daily_summary_job(summary_date, summary_type)
     payload = json.loads(job["payload"])
 
-    if payload.get("format_version") != 2:
+    if payload.get("format_version") != 3:
         # Пересобираем отчёты старого формата, сохраняя уже доставленные группы.
         payload = {
             "reports": reports_by_group,
             "sent_groups": [str(group_id) for group_id in payload.get("sent_groups", payload.get("_sent_groups", []))],
-            "format_version": 2,
+            "title_sent_groups": [],
+            "format_version": 3,
         }
         await update_daily_summary_job_payload(
             summary_date,
@@ -448,6 +463,7 @@ async def send_closing_summary(bot, summary_date):
 
     reports = payload["reports"]
     sent_groups = set(payload["sent_groups"])
+    title_sent_groups = set(payload["title_sent_groups"])
 
     for group_id, report in reports.items():
         if group_id in sent_groups:
@@ -460,10 +476,22 @@ async def send_closing_summary(bot, summary_date):
         )
 
         try:
-            await bot.send_message(
-                chat_id=chat_id,
-                text=report
-            )
+            if group_id not in title_sent_groups:
+                title = await bot.send_message(chat_id=chat_id, text=CLOSING_REPORT_TITLE)
+                if title is None:
+                    raise RuntimeError("MAX не подтвердил отправку заголовка")
+
+                title_sent_groups.add(group_id)
+                payload["title_sent_groups"] = sorted(title_sent_groups)
+                await update_daily_summary_job_payload(
+                    summary_date,
+                    summary_type,
+                    json.dumps(payload, ensure_ascii=False),
+                )
+
+            body = await bot.send_message(chat_id=chat_id, text=report)
+            if body is None:
+                raise RuntimeError("MAX не подтвердил отправку вечернего отчёта")
 
             sent_groups.add(group_id)
 
@@ -505,6 +533,10 @@ async def send_closing_summary(bot, summary_date):
             len(reports)
         )
 
+
+    return sent_groups >= set(reports)
+
+
 async def daily_check_scheduler(bot):
     """
     Расписание (Europe/Moscow):
@@ -514,7 +546,7 @@ async def daily_check_scheduler(bot):
     22:00 — опрос выключения вывески.
     22:10 — вечерний отчёт.
 
-    Каждый вид отправки запускается один раз за календарный день.
+    Вечерний отчёт повторяет попытку доставки при сбое.
     Верхняя граница окна нужна, чтобы рестарт бота вечером
     не рассылал утренние опросы.
     """
@@ -562,8 +594,8 @@ async def daily_check_scheduler(bot):
 
             # 22:10–24:00 — вечерний отчёт.
             if m >= 22 * 60 + 10 and completed["summary"] != today:
-                completed["summary"] = today
-                await send_closing_summary(bot, today)
+                if await send_closing_summary(bot, today):
+                    completed["summary"] = today
 
             await asyncio.sleep(30)
 
