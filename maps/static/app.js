@@ -1,6 +1,7 @@
 "use strict";
 
 const REFRESH_MS = 20000;
+const mobileLayout = matchMedia("(max-width:760px)");
 const COLOR = { off: "var(--off)", on: "var(--on)", unknown: "var(--unk)" };
 const ORDER = { off: 0, unknown: 1, on: 2 };
 const LABEL = { off: "Без света", on: "Со светом", unknown: "Нет ответа сегодня" };
@@ -75,7 +76,7 @@ function popupOptions() {
   return {
     maxWidth: 280,
     autoPanPaddingTopLeft: [16, 16],
-    autoPanPaddingBottomRight: [52, 38],
+    autoPanPaddingBottomRight: [52, mobileLayout.matches ? 92 : 38],
   };
 }
 
@@ -114,7 +115,7 @@ function fitAll() {
   setListOnly(false);
   map.fitBounds(L.latLngBounds(pts), {
     paddingTopLeft: [26, 26],
-    paddingBottomRight: [48, 40],
+    paddingBottomRight: [48, mobileLayout.matches ? 92 : 40],
     maxZoom: 13,
   });
 }
@@ -246,10 +247,11 @@ $("q").addEventListener("input", (e) => {
   refresh();
 });
 $("fit").addEventListener("click", fitAll);
+
 function setListOnly(expanded) {
   document.body.classList.toggle("list-only", expanded);
   $("grip").setAttribute("aria-pressed", String(expanded));
-  $("grip").textContent = expanded ? "Показать карту" : "Развернуть список";
+  $("grip").textContent = expanded ? "Свернуть список" : "Развернуть список";
   if (!expanded) map.invalidateSize({ pan: false });
 }
 

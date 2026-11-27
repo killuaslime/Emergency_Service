@@ -3,19 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#e9efeb">
-<title>Аварийное оповещение</title>
+<meta name="theme-color" content="#171d25">
+<title>Карта света · Аварийное оповещение</title>
 <link rel="icon" type="image/png" href="/static/favicon.png">
 <link rel="apple-touch-icon" href="/static/favicon.png">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
-:root{color-scheme:light dark;
-  --panel:rgba(255,255,255,.93);--solid:#fff;--ink:#141a22;--mute:#5d6976;--line:#e0e5ea;--chip:#eef1f4;
-  --off:#e03131;--on:#17996a;--unk:#7c8794;--shadow:0 8px 30px rgba(15,25,40,.18)}
-@media(prefers-color-scheme:dark){:root{
-  --panel:rgba(20,25,32,.92);--solid:#171d25;--ink:#eaeef2;--mute:#96a2af;--line:#29313b;--chip:#222a34;
-  --off:#ff5a52;--on:#34c38f;--unk:#8a95a3;--shadow:0 8px 30px rgba(0,0,0,.5)}
-  .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.88) contrast(.92) saturate(.7)}}
+:root{color-scheme:dark;
+  --panel:#171d25;--solid:#202833;--ink:#eaeef2;--mute:#a7b3bf;--line:#35414e;--chip:#242e3a;
+  --off:#ff7871;--on:#53d5a3;--unk:#a7b3bf;--shadow:0 8px 30px rgba(0,0,0,.5)}
+.leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.88) contrast(.92) saturate(.7)}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--chip);color:var(--ink);
   font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -90,13 +87,9 @@ input::placeholder{color:var(--mute)}
 .leaflet-control-attribution{background:var(--panel)!important;color:var(--mute)!important;font-size:10px}
 .leaflet-control-attribution a{color:var(--mute)!important}
 
-/* Карта и список занимают отдельные области экрана. */
-:root{color-scheme:light;--panel:#fbfcf9;--solid:#fff;--ink:#162c27;--mute:#52655e;
-  --line:#d5dfd8;--chip:#eaf0e9;--off:#b5302e;--on:#176b54;--unk:#596660;--shadow:0 8px 28px #132e2620}
-.leaflet-tile-pane{filter:none}
 body{height:100vh;height:100dvh;display:grid;grid-template-columns:minmax(300px,390px) minmax(0,1fr);
   grid-template-areas:"panel map";overflow:hidden}
-#map{grid-area:map;position:relative;inset:auto;min-width:0;min-height:0;background:#dce9de}
+#map{grid-area:map;position:relative;inset:auto;min-width:0;min-height:0;background:#1d2630}
 .panel{grid-area:panel;position:relative;inset:auto;width:auto;min-width:0;min-height:0;background:var(--panel);
   border:0;border-right:1px solid var(--line);border-radius:0;box-shadow:none;backdrop-filter:none}
 .top{align-items:center;padding:22px 16px}
@@ -106,7 +99,7 @@ h1{font-size:21px}
 .ghost{min-height:44px;font-weight:600;background:var(--solid)}
 .filters{grid-template-columns:repeat(4,minmax(0,1fr))}
 .filters button{min-height:52px;color:var(--ink)}
-.filters button[aria-pressed=true]{background:#173c36;color:#fff;border-color:#173c36}
+.filters button[aria-pressed=true]{background:#26453e;color:#fff;border-color:#6dba9f}
 .filters button[aria-pressed=true] b{color:#e6fb89}
 input{min-height:44px;font-size:16px;border-color:var(--line)}
 #list{min-height:0}
@@ -115,13 +108,16 @@ input{min-height:44px;font-size:16px;border-color:var(--line)}
 .leaflet-control-zoom{display:block}
 .leaflet-control-zoom a{width:40px!important;height:40px!important;line-height:40px!important}
 @media(max-width:760px){
-  body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,2fr) minmax(0,3fr);
-    grid-template-areas:"map" "panel"}
-  body.list-only{grid-template-rows:minmax(0,1fr);grid-template-areas:"panel"}
-  body.list-only #map{display:none}
-  .panel{border:0;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
-  .grip{display:block;height:auto;min-height:44px;flex:none;background:#173c36;color:#fff;font-weight:650}
+  :root{--grip-height:44px;--bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+  body{display:block}
+  #map{position:fixed;inset:0}
+  .panel{position:fixed;inset:auto 8px var(--bottom);width:auto;max-height:calc(100% - var(--bottom) - 12px);
+    height:var(--grip-height);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow)}
+  body.list-only .panel{height:70vh;height:70dvh}
+  body:not(.list-only) .panel > :not(.grip){display:none}
+  .grip{display:block;height:var(--grip-height);flex:none;background:var(--solid);color:var(--ink);font-weight:650;font-size:13px}
   .grip::after{display:none}
+  .grip::before{content:"";display:block;width:32px;height:3px;margin:0 auto 4px;border-radius:4px;background:var(--mute)}
   .top{padding:8px 10px}
   h1{font-size:18px}
   .brand img{width:36px;height:36px}
@@ -132,9 +128,7 @@ input{min-height:44px;font-size:16px;border-color:var(--line)}
   .tools{padding:8px 10px;gap:5px}
   #note{max-height:40px;overflow:auto;margin:0 10px 5px;padding:4px}
   .shop{padding:9px 10px}
-}
-@media(max-width:760px) and (max-height:650px){
-  body{grid-template-rows:minmax(0,1fr) minmax(0,2fr)}
+  .leaflet-bottom.leaflet-right .leaflet-control-zoom{margin-bottom:calc(var(--bottom) + var(--grip-height) + 10px)}
 }
 </style>
 </head>
@@ -148,7 +142,7 @@ input{min-height:44px;font-size:16px;border-color:var(--line)}
     <div class="brand">
       <img src="/static/favicon.png" alt="" width="42" height="42">
       <div>
-        <h1>Отключения</h1>
+        <h1>Карта света</h1>
         <p class="upd" role="status"><i class="live" id="live"></i><span id="updated">Загрузка…</span></p>
       </div>
     </div>
