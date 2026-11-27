@@ -26,7 +26,7 @@ USERS_FILE = BASE / "map_users.json"
 SECRET = os.getenv("MAP_SECRET_KEY", "")
 HOST = os.getenv("MAP_HOST", "127.0.0.1")
 PORT = int(os.getenv("MAP_PORT", "8080"))
-COOKIE_SECURE = os.getenv("MAP_COOKIE_SECURE", "1") == "1"  # 0 только для локальной проверки по http
+COOKIE_SECURE = os.getenv("MAP_COOKIE_SECURE", "0") == "1"  # 0 только для локальной проверки по http
 COOKIE = "map_session"
 SESSION_TTL = 12 * 3600
 MSK = ZoneInfo("Europe/Moscow")
@@ -230,7 +230,8 @@ async def guard(request, handler):
     resp = await handler(request)
     resp.headers.update({
         "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Cache-Control": "no-store",
     })
     return resp
 

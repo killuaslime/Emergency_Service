@@ -1,3 +1,5 @@
+import re
+
 
 from maxapi import Router, F
 from maxapi.context import MemoryContext, State, StatesGroup
@@ -6,8 +8,12 @@ from maxapi.types import MessageCreated
 from services.shops import get_shop_by_code
 from services.supervisors import get_supervisor_id
 
-from database.database import register_or_create_request
-from handlers.panel import show_panel
+from database.database import (
+    get_user,
+    register_shop_admin,
+    register_or_create_request,
+)
+from handlers.panel import refresh_shop_panel, show_panel
 
 
 router = Router()
@@ -25,6 +31,9 @@ async def process_shop_code(
     event: MessageCreated,
     context: MemoryContext
 ):
+    if event.message.recipient.chat_type != "dialog":
+        return
+
     user = await event.fetch_from_user()
 
     if user is None:
@@ -36,9 +45,27 @@ async def process_shop_code(
     max_user_id = user.user_id
     shop_code = event.message.body.text.strip()
 
+    if re.fullmatch(r"[0-9]+А", shop_code.upper()):
+        result = await register_shop_admin(max_user_id, shop_code[:-1])
+        if result == "registered":
+            await context.clear()
+            db_user = await get_user(max_user_id)
+            if db_user is not None:
+                await refresh_shop_panel(event.bot, db_user["shop_id"])
+            await show_panel(event)
+        else:
+            messages = {
+                "occupied": "У этого магазина уже есть админ.",
+                "already_registered": "Этот аккаунт уже зарегистрирован.",
+                "revoked": "Доступ этого аккаунта к панели магазина отозван.",
+                "unknown_shop": "Магазин с таким номером не найден.",
+            }
+            await event.message.answer(messages[result])
+        return
+
     if not shop_code.isdigit():
         await event.message.answer(
-            "Пожалуйста, введите номер магазина цифрами."
+            "Введите номер магазина или номер с русской буквой А в конце, например 90273А."
         )
         return
 

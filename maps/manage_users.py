@@ -1,7 +1,7 @@
 """Пользователи карты. Пароли хранятся только в виде хэша в map_users.json.
 
   python map_panel/manage_users.py add admin admin
-  python map_panel/manage_users.py add kushina supervisor 51960972   # max_user_id супервайзера
+  python map_panel/manage_users.py add kiyashko supervisor 407445362   # max_user_id супервайзера
   python map_panel/manage_users.py list
   python map_panel/manage_users.py remove kushina
 

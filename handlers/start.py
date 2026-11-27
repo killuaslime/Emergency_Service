@@ -19,7 +19,7 @@ async def start_handler(
 ):
     user = await event.fetch_from_user()
 
-    if user is None:
+    if user is None or event.message.recipient.chat_type != "dialog":
         return
 
     # Проверяем, является ли пользователь супервайзером
@@ -41,5 +41,5 @@ async def start_handler(
 
     await event.message.answer(
         "Здравствуйте!\n\n"
-        "Для регистрации введите номер своего магазина:"
+        "Введите номер магазина"
     )

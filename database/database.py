@@ -3,7 +3,6 @@ import aiosqlite
 from pathlib import Path
 from datetime import datetime, timedelta
 import json
-from pathlib import Path
 import logging
 from zoneinfo import ZoneInfo
 
@@ -18,6 +17,7 @@ async def init_db():
         await db.execute("PRAGMA foreign_keys = ON")
         await db.execute("PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA busy_timeout=30000")
+        await db.execute("BEGIN IMMEDIATE")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS shops (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -91,6 +91,20 @@ async def init_db():
                 FOREIGN KEY (shop_id) REFERENCES shops(id)
             )
         """)
+        cursor = await db.execute("PRAGMA table_info(users)")
+        user_columns = {row[1] for row in await cursor.fetchall()}
+        if "panel_message_id" not in user_columns:
+            await db.execute("ALTER TABLE users ADD COLUMN panel_message_id TEXT")
+            await db.execute("""
+                UPDATE users
+                SET panel_message_id = (
+                    SELECT s.panel_message_id
+                    FROM shops s
+                    WHERE s.id = users.shop_id
+                      AND s.primary_user_id = users.max_user_id
+                )
+            """)
+
         await db.execute("""
             CREATE TABLE IF NOT EXISTS supervisors (
                 max_user_id INTEGER PRIMARY KEY,
@@ -240,7 +254,12 @@ async def get_user(max_user_id: int):
                 shops.address,
                 shops.supervisor_id,
                 shops.panel_chat_id,
-                shops.panel_message_id
+                shops.primary_user_id,
+                EXISTS (
+                    SELECT 1 FROM users admin
+                    WHERE admin.shop_id = shops.id
+                      AND admin.role = 'shop_admin' AND admin.is_active = 1
+                ) AS has_admin
             FROM users
             JOIN shops ON shops.id = users.shop_id
             WHERE users.max_user_id = ?
@@ -263,16 +282,96 @@ async def get_shop_by_code(code: str):
         return await cursor.fetchone()
 
 
-async def save_panel(shop_id: int, chat_id: int, message_id: str):
+async def save_panel(shop_id: int, max_user_id: int, chat_id: int, message_id: str):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        await db.execute("""
-            UPDATE shops
-            SET panel_chat_id = ?,
-                panel_message_id = ?
-            WHERE id = ?
-        """, (chat_id, message_id, shop_id))
+        cursor = await db.execute("""
+            UPDATE users SET panel_message_id = ?
+            WHERE shop_id = ? AND max_user_id = ? AND is_active = 1
+        """, (message_id, shop_id, max_user_id))
+
+        if cursor.rowcount:
+            # Опросы и напоминания по-прежнему приходят на рабочий телефон.
+            await db.execute("""
+                UPDATE shops SET panel_chat_id = ?, panel_message_id = ?
+                WHERE id = ? AND primary_user_id = ?
+            """, (chat_id, message_id, shop_id, max_user_id))
 
         await db.commit()
+
+
+async def get_shop_panels(shop_id: int):
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("""
+            SELECT u.max_user_id, u.panel_message_id,
+                   s.code, s.address, s.primary_user_id,
+                   EXISTS (
+                       SELECT 1 FROM users admin
+                       WHERE admin.shop_id = s.id
+                         AND admin.role = 'shop_admin' AND admin.is_active = 1
+                   ) AS has_admin
+            FROM users u
+            JOIN shops s ON s.id = u.shop_id
+            WHERE s.id = ? AND u.is_active = 1 AND u.panel_message_id IS NOT NULL
+        """, (shop_id,))
+        return await cursor.fetchall()
+
+
+async def revoke_shop_admin(shop_id: int, max_user_id: int) -> str:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute("""
+            SELECT 1 FROM shops s
+            JOIN users u ON u.shop_id = s.id AND u.max_user_id = s.primary_user_id
+            WHERE s.id = ? AND u.max_user_id = ? AND u.is_active = 1
+        """, (shop_id, max_user_id))
+        if await cursor.fetchone() is None:
+            return "denied"
+
+        cursor = await db.execute("""
+            UPDATE users SET is_active = 0, panel_message_id = NULL
+            WHERE shop_id = ? AND role = 'shop_admin' AND is_active = 1
+        """, (shop_id,))
+        await db.commit()
+        return "revoked" if cursor.rowcount else "no_admin"
+
+
+async def register_shop_admin(max_user_id: int, shop_code: str) -> str:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute("SELECT id FROM shops WHERE code = ?", (shop_code,))
+        shop = await cursor.fetchone()
+        if shop is None:
+            return "unknown_shop"
+
+        shop_id = shop[0]
+        cursor = await db.execute("""
+            SELECT role, shop_id, is_active FROM users WHERE max_user_id = ?
+        """, (max_user_id,))
+        user = await cursor.fetchone()
+        if user is not None:
+            role, previous_shop_id, is_active = user
+            if is_active:
+                return "already_registered"
+            if role == "shop_admin" and previous_shop_id == shop_id:
+                return "revoked"
+
+        cursor = await db.execute("""
+            SELECT 1 FROM users
+            WHERE shop_id = ? AND role = 'shop_admin' AND is_active = 1
+        """, (shop_id,))
+        if await cursor.fetchone() is not None:
+            return "occupied"
+
+        await db.execute("""
+            INSERT INTO users (max_user_id, role, shop_id, is_active)
+            VALUES (?, 'shop_admin', ?, 1)
+            ON CONFLICT(max_user_id) DO UPDATE SET
+                role = excluded.role, shop_id = excluded.shop_id,
+                is_active = 1, panel_message_id = NULL
+        """, (max_user_id, shop_id))
+        await db.commit()
+        return "registered"
 
 
 async def get_shop_status(shop_id: int) -> bool:
@@ -508,6 +607,10 @@ async def register_or_create_request(
                         max_user_id, role, shop_id, is_active
                     )
                     VALUES (?, 'shop', ?, 1)
+                    ON CONFLICT(max_user_id) DO UPDATE SET
+                        role = 'shop', shop_id = excluded.shop_id,
+                        is_active = 1, panel_message_id = NULL
+                    WHERE users.is_active = 0
                 """, (max_user_id, shop_id))
 
                 await db.commit()
@@ -529,6 +632,10 @@ async def register_or_create_request(
                         max_user_id, role, shop_id, is_active
                     )
                     VALUES (?, 'shop', ?, 1)
+                    ON CONFLICT(max_user_id) DO UPDATE SET
+                        role = 'shop', shop_id = excluded.shop_id,
+                        is_active = 1, panel_message_id = NULL
+                    WHERE users.is_active = 0
                 """, (max_user_id, shop_id))
 
                 await db.commit()

@@ -7,6 +7,7 @@ import json
 from collections import defaultdict
 
 from maxapi import Router, F
+from maxapi.exceptions.max import MaxApiError
 from maxapi.types import MessageCallback, CallbackButton
 from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
 
@@ -50,6 +51,8 @@ from database.database import (
     get_due_daily_check_reminders,
     advance_daily_check_reminder,
     stop_daily_check_reminders,
+    get_daily_reminders_to_delete,
+    clear_daily_reminder_message,
     mark_daily_check_escalation_sent,
     
 )
@@ -212,29 +215,21 @@ async def send_daily_checks(bot, check_date: str | None = None):
             await mark_daily_check_delivery_failed(check_id, repr(exc))
             logging.exception("Не удалось отправить опрос магазину %s", shop["code"])
 
-# Сообщения-напоминания удаляются через 5 секунд.
-_temporary_message_tasks = set()
-
-
-async def delete_message_after_delay(bot, message_id, delay=5):
-    await asyncio.sleep(delay)
-
+async def delete_reminder_message(bot, message_id: str):
     try:
-        await bot.delete_message(message_id=message_id)
+        result = await bot.delete_message(message_id=message_id)
+        if not result or not result.success:
+            logging.warning("MAX не подтвердил удаление напоминания %s", message_id)
+            return
+    except MaxApiError as error:
+        if error.code != 404:
+            logging.exception("Не удалось удалить напоминание")
+            return
     except Exception:
-        logging.exception(
-            "Не удалось удалить временное сообщение напоминания"
-        )
+        logging.exception("Не удалось удалить напоминание")
+        return
 
-
-def schedule_message_deletion(bot, message_id):
-    task = asyncio.create_task(
-        delete_message_after_delay(bot, message_id)
-    )
-
-    _temporary_message_tasks.add(task)
-    task.add_done_callback(_temporary_message_tasks.discard)
-
+    await clear_daily_reminder_message(message_id)
 
 
 async def process_daily_check_reminders(bot):
@@ -248,6 +243,9 @@ async def process_daily_check_reminders(bot):
     3 — пропуск уведомления супервайзеру.
     4+ — повторные напоминания магазину каждый час.
     """
+
+    for message_id in await get_daily_reminders_to_delete():
+        await delete_reminder_message(bot, message_id)
 
     # После 20:00 напоминания не отправляем.
     if datetime.now(MOSCOW_TZ).hour >= 20:
@@ -309,23 +307,15 @@ async def process_daily_check_reminders(bot):
                 text=message_text
             )
 
-            if (
-                sent is not None
-                and sent.message is not None
-                and sent.message.body is not None
-            ):
-                schedule_message_deletion(
-                    bot,
-                    sent.message.body.mid
-                )
+            if sent is None or sent.message is None or sent.message.body is None:
+                raise RuntimeError("MAX не вернул отправленное напоминание")
 
-            advanced = await advance_daily_check_reminder(
-                shop_id,
-                check_date,
-                stage
-            )
-
-            if advanced:
+            message_id = sent.message.body.mid
+            advanced = await advance_daily_check_reminder(shop_id, check_date, stage, message_id)
+            if not advanced:
+                # Ответ мог прийти во время отправки напоминания.
+                await delete_reminder_message(bot, message_id)
+            else:
                 logging.info(
                     "Отправлено напоминание магазину %s, стадия %s",
                     reminder["code"],
@@ -388,28 +378,14 @@ async def send_daily_summary(bot, check_date: str):
         )
 
 def build_closing_summary(shops) -> str:
-    """Формирует вечерний отчёт, исключая магазины без подтверждённого статуса."""
-    if not shops:
-        return "Вечерний отчёт\n\nНет зарегистрированных магазинов для отчёта"
+    outages = [
+        f"❌ №{shop['code']}\n{shop['address']}\nЗакрыт без ЭЭ"
+        for shop in shops
+        if shop["status"] == "off"
+    ]
+    body = "\n\n".join(outages) if outages else "🟢 Все магазины закрылись со светом"
+    return f"Вечерний отчёт\n\n{body}"
 
-    if all(shop["status"] == "on" for shop in shops):
-        return "Вечерний отчёт\n\n🟢 Все магазины закрылись со светом"
-
-    messages = []
-
-    for shop in shops:
-        if shop["status"] == "off":
-            messages.append(
-                f"❌ №{shop['code']}\n{shop['address']}\nЗакрыт без ЭЭ"
-            )
-
-        elif shop["status"] == "unknown":
-            continue
-
-    if not messages:
-        return "Вечерний отчёт\n\nНет магазинов, закрывшихся без ЭЭ"
-
-    return "Вечерний отчёт\n\n" + "\n\n".join(messages)
 
 async def send_closing_summary(bot, summary_date):
     summary_type = "closing"
@@ -428,70 +404,22 @@ async def send_closing_summary(bot, summary_date):
     for shop in shops:
         grouped[shop["group_chat_id"]].append(shop)
 
+    reports_by_group = {
+        str(group_id): build_closing_summary(group_shops)
+        for group_id, group_shops in grouped.items()
+    }
     job = await get_daily_summary_job(summary_date, summary_type)
-
     if job is None:
-        reports = {}
-
-        for group_id, group_shops in grouped.items():
-            messages = []
-
-            for shop in group_shops:
-                if shop["status"] == "off":
-                    messages.append(
-                        f"❌ №{shop['code']}\n"
-                        f"{shop['address']}\n"
-                        "Закрыт без ЭЭ"
-                    )
-
-                elif shop["status"] == "unknown":
-                    messages.append(
-                        f"⚠️ №{shop['code']}\n"
-                        f"{shop['address']}\n"
-                        "Нет подтверждения статуса"
-                    )
-
-            if messages:
-                report = (
-                    "Вечерний отчёт\n\n"
-                    + "\n\n".join(messages)
-                )
-            else:
-                report = (
-                    "Вечерний отчёт\n\n"
-                    "🟢 Все магазины закрылись со светом"
-                )
-
-            reports[str(group_id)] = report
-
         payload = {
-            "reports": reports,
-            "sent_groups": []
+            "reports": reports_by_group,
+            "sent_groups": [],
+            "format_version": 2,
         }
-
         await save_daily_summary_job(
             summary_date,
             summary_type,
             json.dumps(payload, ensure_ascii=False)
         )
-
-    else:
-        payload = json.loads(job["payload"])
-
-        # Совместимость с ранее сохранённым форматом.
-        if "reports" not in payload:
-            sent_groups = payload.pop("_sent_groups", [])
-
-            payload = {
-                "reports": payload,
-                "sent_groups": sent_groups
-            }
-
-            await update_daily_summary_job_payload(
-                summary_date,
-                summary_type,
-                json.dumps(payload, ensure_ascii=False)
-            )
 
     claimed = await claim_daily_summary_job(
         summary_date,
@@ -504,6 +432,19 @@ async def send_closing_summary(bot, summary_date):
 
     job = await get_daily_summary_job(summary_date, summary_type)
     payload = json.loads(job["payload"])
+
+    if payload.get("format_version") != 2:
+        # Пересобираем отчёты старого формата, сохраняя уже доставленные группы.
+        payload = {
+            "reports": reports_by_group,
+            "sent_groups": [str(group_id) for group_id in payload.get("sent_groups", payload.get("_sent_groups", []))],
+            "format_version": 2,
+        }
+        await update_daily_summary_job_payload(
+            summary_date,
+            summary_type,
+            json.dumps(payload, ensure_ascii=False)
+        )
 
     reports = payload["reports"]
     sent_groups = set(payload["sent_groups"])
@@ -646,7 +587,8 @@ async def daily_check_callback(event: MessageCallback):
 
         db_user = await get_user(user.user_id)
 
-        if db_user is None:
+        if db_user is None or db_user["primary_user_id"] != user.user_id:
+            await event.answer(notification="На опрос можно ответить с рабочего телефона магазина.")
             return
 
         if event.message is None or event.message.body is None:
@@ -687,6 +629,9 @@ async def daily_check_callback(event: MessageCallback):
             check["check_date"]
         )
 
+        for message_id in await get_daily_reminders_to_delete(db_user["shop_id"], check["check_date"]):
+            await delete_reminder_message(event.bot, message_id)
+
         morning_time = datetime.fromisoformat(
             f"{check['check_date']}T08:15:00+03:00"
         ).isoformat(timespec="seconds")
@@ -698,6 +643,8 @@ async def daily_check_callback(event: MessageCallback):
                     shop_id=db_user["shop_id"],
                     morning_time=morning_time
                 )
+
+                await refresh_shop_panel(event.bot, db_user["shop_id"])
 
                 # В группу супервайзера пишем только про отсутствие света.
                 group = await get_shop_group(db_user["shop_id"])
@@ -721,11 +668,7 @@ async def daily_check_callback(event: MessageCallback):
                     ended_at_override=morning_time
                 )
 
-            # Обновляем панель магазина.
-            await refresh_shop_panel(
-                event.bot,
-                db_user
-            )
+                await refresh_shop_panel(event.bot, db_user["shop_id"])
 
             logging.info(
                 "Утренний ответ: магазин=%s статус=%s результат=%s",
@@ -777,7 +720,8 @@ async def sign_check_callback(event: MessageCallback):
 
         db_user = await get_user(user.user_id)
 
-        if db_user is None:
+        if db_user is None or db_user["primary_user_id"] != user.user_id:
+            await event.answer(notification="На опрос можно ответить с рабочего телефона магазина.")
             return
 
         if event.message is None or event.message.body is None:

@@ -1,14 +1,18 @@
 import asyncio
 import logging
+from collections import defaultdict
 from datetime import datetime
 
 from maxapi import Router, F
+from maxapi.exceptions.max import MaxApiError
 from maxapi.types import MessageCreated, MessageCallback, CallbackButton
 from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
 
 
 from database.database import (
     get_user,
+    get_shop_panels,
+    revoke_shop_admin,
     get_latest_outage,
     save_panel,
     switch_power,
@@ -18,6 +22,7 @@ from database.database import (
 )
 
 router = Router()
+shop_panel_locks = defaultdict(asyncio.Lock)
 
 
 def format_datetime(value: str | None) -> str:
@@ -59,7 +64,7 @@ def calculate_duration(start: str, end: str) -> str:
     return " ".join(parts)
 
 
-def create_keyboard(is_off: bool):
+def create_keyboard(is_off: bool, user):
     builder = InlineKeyboardBuilder()
 
     if is_off:
@@ -76,6 +81,9 @@ def create_keyboard(is_off: bool):
                 payload="power_off"
             )
         )
+
+    if user["max_user_id"] == user["primary_user_id"] and user["has_admin"]:
+        builder.row(CallbackButton(text="Отключить админа", payload="shop_admin:confirm"))
 
     return builder.as_markup()
 
@@ -123,130 +131,161 @@ def get_panel_text(user, outage) -> str:
 
 async def show_panel(event: MessageCreated):
     user = await event.fetch_from_user()
-
     if user is None:
         return
 
     db_user = await get_user(user.user_id)
-
     if db_user is None:
         return
 
-    # Проверяем, есть ли уже сохранённая панель
-    if db_user["panel_message_id"]:
-        return
+    shop_id = db_user["shop_id"]
+    async with shop_panel_locks[shop_id]:
+        db_user = await get_user(user.user_id)
+        if db_user is None or db_user["shop_id"] != shop_id:
+            return
 
-    outage = await get_latest_outage(db_user["shop_id"])
-    is_off = outage is not None and outage["ended_at"] is None
+        outage = await get_latest_outage(shop_id)
+        is_off = outage is not None and outage["ended_at"] is None
+        if db_user["panel_message_id"]:
+            try:
+                edited = await event.bot.edit_message(
+                    message_id=db_user["panel_message_id"],
+                    text=get_panel_text(db_user, outage),
+                    attachments=[create_keyboard(is_off, db_user)],
+                    notify=False,
+                )
+                if edited and edited.success:
+                    return
+            except MaxApiError as error:
+                if error.code != 404:
+                    raise
 
-    sent = await event.message.answer(
-        text=get_panel_text(db_user, outage),
-        attachments=[create_keyboard(is_off)]
+        sent = await event.message.answer(
+            text=get_panel_text(db_user, outage),
+            attachments=[create_keyboard(is_off, db_user)],
+        )
+        if sent and sent.message and sent.message.body:
+            await save_panel(
+                shop_id=shop_id,
+                max_user_id=user.user_id,
+                chat_id=sent.message.recipient.chat_id,
+                message_id=sent.message.body.mid,
+            )
+
+
+def is_current_panel(event, db_user):
+    return (
+        db_user is not None
+        and event.message is not None
+        and event.message.body is not None
+        and event.message.recipient.chat_type == "dialog"
+        and event.message.body.mid == db_user["panel_message_id"]
     )
 
-    if sent and sent.message and sent.message.body:
-        await save_panel(
-            shop_id=db_user["shop_id"],
-            chat_id=sent.message.recipient.chat_id,
-            message_id=sent.message.body.mid
-        )
 
-
-
-@router.message_callback(
-    F.callback.payload.in_(["power_off", "power_on"])
-)
-
-
+@router.message_callback(F.callback.payload.in_(["power_off", "power_on"]))
 async def power_callback(event: MessageCallback):
     try:
         user = await event.fetch_from_user()
-
-        if user is None:
-            await event.answer(notification="Не удалось определить пользователя.")
+        db_user = await get_user(user.user_id) if user else None
+        if not is_current_panel(event, db_user):
+            await event.answer(notification="Эта панель недоступна. Откройте бота через /start.")
             return
 
-        db_user = await get_user(user.user_id)
+        shop_id = db_user["shop_id"]
+        async with shop_panel_locks[shop_id]:
+            db_user = await get_user(user.user_id)
+            if not is_current_panel(event, db_user) or db_user["shop_id"] != shop_id:
+                await event.answer(notification="У вас больше нет доступа к этой панели.")
+                return
 
-        if db_user is None:
-            await event.answer(notification="У вас нет доступа к управлению магазином.")
-            return
+            result = await switch_power(shop_id=shop_id, action=event.callback.payload)
+            await update_shop_panels(event.bot, shop_id)
 
-        if event.message is None or event.message.body is None:
-            await event.answer(notification="Не удалось найти панель.")
-            return
-
-        action = event.callback.payload
-
-        result = await switch_power(
-            shop_id=db_user["shop_id"],
-            action=action
-        )
-
-        outage = await get_latest_outage(db_user["shop_id"])
-        is_off = outage is not None and outage["ended_at"] is None
-
-        keyboard = create_keyboard(is_off)
-
-        edited = await event.bot.edit_message(
-            message_id=event.message.body.mid,
-            text=get_panel_text(db_user, outage),
-            attachments=[keyboard],
-            notify=False
-        )
-
-        print("EDIT RESULT:", repr(edited))
-        # Отправляем оповещение в рабочую группу
-
-
-        if result["status"] == "off":
-            notification = "Отключение зарегистрировано."
-        elif result["status"] == "on":
-            notification = (
-                "Электричество включено. "
-                f"Продолжительность: {result['duration']}."
-            )
-        elif result["status"] == "already_off":
-            notification = "Электричество уже отключено."
-        elif result["status"] == "already_on":
-            notification = "Электричество уже включено."
-        else:
-            notification = "Состояние обновлено."
-
-        # await event.answer(notification=notification)
+        notifications = {
+            "off": "Отключение зарегистрировано.",
+            "on": "Восстановление зарегистрировано.",
+            "already_off": "Отключение уже зарегистрировано.",
+            "already_on": "Свет уже отмечен как включённый.",
+        }
+        await event.answer(notification=notifications[result["status"]])
 
     except Exception:
         logging.exception("Ошибка при обработке нажатия кнопки")
+        await event.answer(notification="Не удалось завершить операцию. Проверьте статус через /start.")
 
-        try:
+
+@router.message_callback(F.callback.payload.in_([
+    "shop_admin:invite", "shop_admin:confirm", "shop_admin:revoke", "shop_admin:back",
+]))
+async def shop_admin_callback(event: MessageCallback):
+    user = await event.fetch_from_user()
+    db_user = await get_user(user.user_id) if user else None
+    if not is_current_panel(event, db_user) or user.user_id != db_user["primary_user_id"]:
+        await event.answer(notification="Доступом управляет основной аккаунт магазина.")
+        return
+
+    shop_id = db_user["shop_id"]
+    action = event.callback.payload.split(":")[1]
+    async with shop_panel_locks[shop_id]:
+        db_user = await get_user(user.user_id)
+        if not is_current_panel(event, db_user) or user.user_id != db_user["primary_user_id"]:
+            await event.answer(notification="Панель устарела. Откройте бота через /start.")
+            return
+
+        if action == "invite":
+            await update_shop_panels(event.bot, shop_id)
+            await event.answer(notification="Админ может зарегистрироваться сам, введя номер магазина с буквой А.")
+            return
+
+        if action == "back":
+            await update_shop_panels(event.bot, shop_id)
+            await event.answer()
+            return
+
+        if action == "confirm":
+            builder = InlineKeyboardBuilder()
+            builder.row(CallbackButton(text="Подтвердить отключение", payload="shop_admin:revoke"))
+            builder.row(CallbackButton(text="Назад", payload="shop_admin:back"))
             await event.answer(
-                notification="Не удалось обновить панель. Попробуйте ещё раз."
+                new_text="Отозвать доступ админа к панели магазина?",
+                attachments=[builder.as_markup()],
             )
-        except Exception:
-            pass
+            return
 
-async def refresh_shop_panel(bot, db_user):
-    """Обновляет существующую главную панель магазина."""
+        status = await revoke_shop_admin(shop_id, user.user_id)
+        await update_shop_panels(event.bot, shop_id)
 
-    if not db_user["panel_message_id"]:
-        logging.warning(
-            "У магазина %s нет сохранённой панели",
-            db_user["code"]
-        )
-        return None
+    notices = {
+        "revoked": "Доступ админа отозван.",
+        "no_admin": "Подключённого админа нет.",
+        "denied": "Доступом управляет основной аккаунт магазина.",
+    }
+    await event.answer(notification=notices[status])
 
-    outage = await get_latest_outage(db_user["shop_id"])
 
+async def update_shop_panels(bot, shop_id: int):
+    """Вызывается под блокировкой панели магазина."""
+    outage = await get_latest_outage(shop_id)
     is_off = outage is not None and outage["ended_at"] is None
+    for panel in await get_shop_panels(shop_id):
+        try:
+            edited = await bot.edit_message(
+                message_id=panel["panel_message_id"],
+                text=get_panel_text(panel, outage),
+                attachments=[create_keyboard(is_off, panel)],
+                notify=False,
+            )
+            if not edited or not edited.success:
+                logging.warning("MAX не обновил панель магазина %s", panel["code"])
+        except Exception:
+            logging.exception("Ошибка обновления панели магазина %s", panel["code"])
 
-    await bot.edit_message(
-        message_id=db_user["panel_message_id"],
-        text=get_panel_text(db_user, outage),
-        attachments=[create_keyboard(is_off)],
-        notify=False
-    )
 
-    return outage
+async def refresh_shop_panel(bot, shop_id: int):
+    async with shop_panel_locks[shop_id]:
+        await update_shop_panels(bot, shop_id)
+
 
 async def group_notification_scheduler(bot):
     """Отправляет уведомления об отключениях с задержкой 60 секунд."""
