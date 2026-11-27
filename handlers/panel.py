@@ -183,20 +183,28 @@ def is_current_panel(event, db_user):
     )
 
 
+async def acknowledge_panel_callback(event: MessageCallback, notification: str | None = None):
+    # event.answer() без вложений может вернуть клавиатуру из исходного callback.
+    await event.bot.send_callback(
+        callback_id=event.callback.callback_id,
+        notification=notification,
+    )
+
+
 @router.message_callback(F.callback.payload.in_(["power_off", "power_on"]))
 async def power_callback(event: MessageCallback):
     try:
         user = await event.fetch_from_user()
         db_user = await get_user(user.user_id) if user else None
         if not is_current_panel(event, db_user):
-            await event.answer(notification="Эта панель недоступна. Откройте бота через /start.")
+            await acknowledge_panel_callback(event, "Эта панель недоступна. Откройте бота через /start.")
             return
 
         shop_id = db_user["shop_id"]
         async with shop_panel_locks[shop_id]:
             db_user = await get_user(user.user_id)
             if not is_current_panel(event, db_user) or db_user["shop_id"] != shop_id:
-                await event.answer(notification="У вас больше нет доступа к этой панели.")
+                await acknowledge_panel_callback(event, "У вас больше нет доступа к этой панели.")
                 return
 
             result = await switch_power(shop_id=shop_id, action=event.callback.payload)
@@ -208,11 +216,11 @@ async def power_callback(event: MessageCallback):
             "already_off": "Отключение уже зарегистрировано.",
             "already_on": "Свет уже отмечен как включённый.",
         }
-        await event.answer(notification=notifications[result["status"]])
+        await acknowledge_panel_callback(event, notifications[result["status"]])
 
     except Exception:
         logging.exception("Ошибка при обработке нажатия кнопки")
-        await event.answer(notification="Не удалось завершить операцию. Проверьте статус через /start.")
+        await acknowledge_panel_callback(event, "Не удалось завершить операцию. Проверьте статус через /start.")
 
 
 @router.message_callback(F.callback.payload.in_([
@@ -222,7 +230,7 @@ async def shop_admin_callback(event: MessageCallback):
     user = await event.fetch_from_user()
     db_user = await get_user(user.user_id) if user else None
     if not is_current_panel(event, db_user) or user.user_id != db_user["primary_user_id"]:
-        await event.answer(notification="Доступом управляет основной аккаунт магазина.")
+        await acknowledge_panel_callback(event, "Доступом управляет основной аккаунт магазина.")
         return
 
     shop_id = db_user["shop_id"]
@@ -230,17 +238,17 @@ async def shop_admin_callback(event: MessageCallback):
     async with shop_panel_locks[shop_id]:
         db_user = await get_user(user.user_id)
         if not is_current_panel(event, db_user) or user.user_id != db_user["primary_user_id"]:
-            await event.answer(notification="Панель устарела. Откройте бота через /start.")
+            await acknowledge_panel_callback(event, "Панель устарела. Откройте бота через /start.")
             return
 
         if action == "invite":
             await update_shop_panels(event.bot, shop_id)
-            await event.answer(notification="Админ может зарегистрироваться сам, введя номер магазина с буквой А.")
+            await acknowledge_panel_callback(event, "Админ может зарегистрироваться сам, введя номер магазина с буквой А.")
             return
 
         if action == "back":
             await update_shop_panels(event.bot, shop_id)
-            await event.answer()
+            await acknowledge_panel_callback(event)
             return
 
         if action == "confirm":
@@ -261,7 +269,7 @@ async def shop_admin_callback(event: MessageCallback):
         "no_admin": "Подключённого админа нет.",
         "denied": "Доступом управляет основной аккаунт магазина.",
     }
-    await event.answer(notification=notices[status])
+    await acknowledge_panel_callback(event, notices[status])
 
 
 async def update_shop_panels(bot, shop_id: int):
