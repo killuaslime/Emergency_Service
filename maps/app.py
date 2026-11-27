@@ -88,19 +88,20 @@ def client_ip(request: web.Request) -> str:
 # ---------- страницы ----------
 
 LOGIN_HTML = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Карта света · Вход</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
 <style>
-:root{{color-scheme:light dark;--bg:#f3f5f7;--card:#fff;--ink:#1b2430;--mute:#66707d;--line:#d5dbe1;--acc:#c62f2b}}
+:root{{color-scheme:light dark;--bg:#eaf0e9;--card:#fbfcf9;--ink:#162c27;--mute:#52655e;--line:#d5dfd8;--acc:#173c36}}
 @media(prefers-color-scheme:dark){{:root{{--bg:#14181d;--card:#1c222a;--ink:#e8ecf0;--mute:#98a2ae;--line:#323b46;--acc:#ef5a54}}}}
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,"Segoe UI",Roboto,sans-serif}}
-form{{width:min(320px,90vw);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:24px}}
-h1{{font-size:20px;margin:0 0 16px}}label{{display:block;font-size:14px;color:var(--mute);margin:12px 0 4px}}
+form{{box-sizing:border-box;width:min(380px,calc(100vw - 32px));background:var(--card);border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 12px 36px #132e2620}}
+h1{{font-size:23px;margin:12px 0 16px}}label{{display:block;font-size:14px;color:var(--mute);margin:12px 0 4px}}
 input{{width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--line);border-radius:4px;background:transparent;color:inherit;font:inherit}}
 input:focus-visible,button:focus-visible{{outline:2px solid var(--acc);outline-offset:1px}}
 button{{margin-top:18px;width:100%;padding:10px;border:0;border-radius:4px;background:var(--acc);color:#fff;font:inherit;font-weight:600;cursor:pointer}}
 .err{{color:var(--acc);font-size:14px;margin:12px 0 0}}
 </style></head><body>
-<form method="post" action="/login"><h1>Отключения света</h1>
+<form method="post" action="/login"><img src="/static/favicon.png" width="48" height="48" alt=""><h1>Карта света</h1>
 <label for="u">Логин</label><input id="u" name="username" autocomplete="username" required autofocus>
 <label for="p">Пароль</label><input id="p" name="password" type="password" autocomplete="current-password" required>
 <button type="submit">Войти</button>{error}</form></body></html>"""
@@ -211,7 +212,7 @@ async def api_shops(request):
 
 # ---------- защита всех маршрутов ----------
 
-PUBLIC = {"/login"}
+PUBLIC = {"/login", "/static/favicon.png"}
 CSP = ("default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; "
        "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
        "img-src 'self' data: https://tile.openstreetmap.org https://cdnjs.cloudflare.com; "

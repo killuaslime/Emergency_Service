@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#eef1f4">
-<title>Отключения света</title>
+<meta name="theme-color" content="#e9efeb">
+<title>Аварийное оповещение</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="apple-touch-icon" href="/static/favicon.png">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 :root{color-scheme:light dark;
@@ -88,31 +90,67 @@ input::placeholder{color:var(--mute)}
 .leaflet-control-attribution{background:var(--panel)!important;color:var(--mute)!important;font-size:10px}
 .leaflet-control-attribution a{color:var(--mute)!important}
 
+/* Карта и список занимают отдельные области экрана. */
+:root{color-scheme:light;--panel:#fbfcf9;--solid:#fff;--ink:#162c27;--mute:#52655e;
+  --line:#d5dfd8;--chip:#eaf0e9;--off:#b5302e;--on:#176b54;--unk:#596660;--shadow:0 8px 28px #132e2620}
+.leaflet-tile-pane{filter:none}
+body{height:100vh;height:100dvh;display:grid;grid-template-columns:minmax(300px,390px) minmax(0,1fr);
+  grid-template-areas:"panel map";overflow:hidden}
+#map{grid-area:map;position:relative;inset:auto;min-width:0;min-height:0;background:#dce9de}
+.panel{grid-area:panel;position:relative;inset:auto;width:auto;min-width:0;min-height:0;background:var(--panel);
+  border:0;border-right:1px solid var(--line);border-radius:0;box-shadow:none;backdrop-filter:none}
+.top{align-items:center;padding:22px 16px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand img{width:42px;height:42px;flex:none}
+h1{font-size:21px}
+.ghost{min-height:44px;font-weight:600;background:var(--solid)}
+.filters{grid-template-columns:repeat(4,minmax(0,1fr))}
+.filters button{min-height:52px;color:var(--ink)}
+.filters button[aria-pressed=true]{background:#173c36;color:#fff;border-color:#173c36}
+.filters button[aria-pressed=true] b{color:#e6fb89}
+input{min-height:44px;font-size:16px;border-color:var(--line)}
+#list{min-height:0}
+.shop{min-height:59px}
+.shop small{white-space:normal;overflow-wrap:anywhere}
+.leaflet-control-zoom{display:block}
+.leaflet-control-zoom a{width:40px!important;height:40px!important;line-height:40px!important}
 @media(max-width:760px){
-  .panel{top:auto;left:8px;right:8px;bottom:calc(24px + env(safe-area-inset-bottom,0px));width:auto;height:42vh;
-    border-radius:18px;transition:height .25s}
-  .panel.tall{height:76vh}
-  .grip{display:block}
-  .top{padding:4px 14px 10px}
+  body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,2fr) minmax(0,3fr);
+    grid-template-areas:"map" "panel"}
+  body.list-only{grid-template-rows:minmax(0,1fr);grid-template-areas:"panel"}
+  body.list-only #map{display:none}
+  .panel{border:0;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+  .grip{display:block;height:auto;min-height:44px;flex:none;background:#173c36;color:#fff;font-weight:650}
+  .grip::after{display:none}
+  .top{padding:8px 10px}
   h1{font-size:18px}
-  .bar{margin:0 14px}
-  .filters{padding:12px 14px 0}.tools{padding:10px 14px 12px}
-  .shop{padding:11px 14px}
-  .leaflet-control-zoom{display:none}
+  .brand img{width:36px;height:36px}
+  .bar{margin:0 10px;height:5px;flex:none}
+  .filters{padding:8px 10px 0;gap:4px}
+  .filters button{padding:5px;font-size:11px}
+  .filters b{font-size:18px}
+  .tools{padding:8px 10px;gap:5px}
+  #note{max-height:40px;overflow:auto;margin:0 10px 5px;padding:4px}
+  .shop{padding:9px 10px}
 }
-@media(prefers-reduced-motion:reduce){.panel{transition:none}}
+@media(max-width:760px) and (max-height:650px){
+  body{grid-template-rows:minmax(0,1fr) minmax(0,2fr)}
+}
 </style>
 </head>
 <body>
 <div id="map"></div>
 
 <aside class="panel" id="panel">
-  <button class="grip" id="grip" type="button" aria-label="Развернуть или свернуть список"></button>
+  <button class="grip" id="grip" type="button" aria-controls="map" aria-pressed="false">Развернуть список</button>
 
   <header class="top">
-    <div>
-      <h1>Отключения света</h1>
-      <p class="upd"><i class="live" id="live"></i><span id="updated">Загрузка…</span></p>
+    <div class="brand">
+      <img src="/static/favicon.png" alt="" width="42" height="42">
+      <div>
+        <h1>Отключения</h1>
+        <p class="upd" role="status"><i class="live" id="live"></i><span id="updated">Загрузка…</span></p>
+      </div>
     </div>
     <form method="post" action="/logout"><button class="ghost" type="submit">Выйти</button></form>
   </header>

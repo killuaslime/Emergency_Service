@@ -5,8 +5,6 @@ const COLOR = { off: "var(--off)", on: "var(--on)", unknown: "var(--unk)" };
 const ORDER = { off: 0, unknown: 1, on: 2 };
 const LABEL = { off: "Без света", on: "Со светом", unknown: "Нет ответа сегодня" };
 
-const wide = () => matchMedia("(min-width:761px)").matches;
-const sheetH = () => Math.round(innerHeight * 0.45);
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -76,8 +74,8 @@ function popupNode(s) {
 function popupOptions() {
   return {
     maxWidth: 280,
-    autoPanPaddingTopLeft: wide() ? [400, 20] : [20, 20],
-    autoPanPaddingBottomRight: [20, wide() ? 20 : sheetH()],
+    autoPanPaddingTopLeft: [16, 16],
+    autoPanPaddingBottomRight: [52, 38],
   };
 }
 
@@ -113,9 +111,10 @@ function updateMarker(item, s) {
 function fitAll() {
   const pts = shops.filter(matches).map((s) => [+s.lat, +s.lon]);
   if (!pts.length) return;
+  setListOnly(false);
   map.fitBounds(L.latLngBounds(pts), {
-    paddingTopLeft: wide() ? [400, 40] : [30, 40],
-    paddingBottomRight: [40, wide() ? 40 : sheetH()],
+    paddingTopLeft: [26, 26],
+    paddingBottomRight: [48, 40],
     maxZoom: 13,
   });
 }
@@ -125,11 +124,9 @@ function focusShop(code) {
   if (!item) return;
   if (!map.hasLayer(item.marker)) item.marker.addTo(map);
   const z = Math.max(map.getZoom(), 14);
-  // сдвигаем центр так, чтобы точка оказалась в видимой части карты, а не под панелью
-  const shift = wide() ? [190, 0] : [0, -Math.round(sheetH() / 2)];
-  map.setView(map.unproject(map.project(item.marker.getLatLng(), z).subtract(shift), z), z);
+  setListOnly(false);
+  map.setView(item.marker.getLatLng(), z);
   item.marker.openPopup();
-  if (!wide()) $("panel").classList.remove("tall");
 }
 
 function renderList() {
@@ -249,7 +246,19 @@ $("q").addEventListener("input", (e) => {
   refresh();
 });
 $("fit").addEventListener("click", fitAll);
-$("grip").addEventListener("click", () => $("panel").classList.toggle("tall"));
+function setListOnly(expanded) {
+  document.body.classList.toggle("list-only", expanded);
+  $("grip").setAttribute("aria-pressed", String(expanded));
+  $("grip").textContent = expanded ? "Показать карту" : "Развернуть список";
+  if (!expanded) map.invalidateSize({ pan: false });
+}
+
+$("grip").addEventListener("click", () => {
+  setListOnly(!document.body.classList.contains("list-only"));
+});
+new ResizeObserver(() => {
+  if ($("map").clientHeight) map.invalidateSize({ pan: false });
+}).observe($("map"));
 
 load();
 setInterval(load, REFRESH_MS);
