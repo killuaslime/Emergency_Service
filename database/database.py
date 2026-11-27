@@ -81,6 +81,11 @@ async def init_db():
                 FOREIGN KEY (shop_id) REFERENCES shops(id)
             )
         """)
+        cursor = await db.execute("PRAGMA table_info(daily_check_reminders)")
+        reminder_columns = {row[1] for row in await cursor.fetchall()}
+        if "delete_message_at" not in reminder_columns:
+            await db.execute("ALTER TABLE daily_check_reminders ADD COLUMN delete_message_at TEXT")
+
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -776,6 +781,7 @@ async def get_daily_check_shops():
                   SELECT 1
                   FROM users u
                   WHERE u.shop_id = s.id
+                    AND u.max_user_id = s.primary_user_id
                     AND u.is_active = 1
               )
             ORDER BY s.code
@@ -1521,10 +1527,16 @@ async def get_due_daily_check_reminders(check_date: str):
                 ON dc.shop_id = r.shop_id
                AND dc.check_date = r.check_date
             JOIN shops s ON s.id = r.shop_id
+            JOIN users u
+                ON u.shop_id = s.id
+               AND u.max_user_id = s.primary_user_id
+               AND u.is_active = 1
             LEFT JOIN supervisors sv
                 ON sv.max_user_id = s.supervisor_id
                AND sv.is_active = 1
             WHERE dc.status IS NULL
+              AND s.panel_chat_id IS NOT NULL
+              AND r.last_message_id IS NULL
               AND r.check_date = ?
               AND r.next_reminder_at IS NOT NULL
               AND r.next_reminder_at <= ?
@@ -1536,7 +1548,8 @@ async def get_due_daily_check_reminders(check_date: str):
 async def advance_daily_check_reminder(
     shop_id: int,
     check_date: str,
-    expected_stage: int
+    expected_stage: int,
+    message_id: str | None = None,
 ):
     """Переводит напоминание на следующую стадию."""
 
@@ -1570,7 +1583,9 @@ async def advance_daily_check_reminder(
                 UPDATE daily_check_reminders
                 SET reminder_stage = reminder_stage + 1,
                     next_reminder_at = ?,
-                    updated_at = ?
+                    updated_at = ?,
+                    last_message_id = ?,
+                    delete_message_at = ?
                 WHERE shop_id = ?
                   AND check_date = ?
                   AND reminder_stage = ?
@@ -1584,6 +1599,8 @@ async def advance_daily_check_reminder(
             """, (
                 target.isoformat(timespec="seconds"),
                 now_iso,
+                message_id,
+                (now + timedelta(minutes=5)).isoformat() if message_id else None,
                 shop_id,
                 check_date,
                 expected_stage,
@@ -1636,6 +1653,32 @@ async def stop_daily_check_reminders(shop_id: int, check_date: str):
         ))
 
         await db.commit()
+
+async def get_daily_reminders_to_delete(shop_id: int | None = None, check_date: str | None = None):
+    """Возвращает истёкшие напоминания и напоминания об опросах с ответом."""
+    now = datetime.now(MOSCOW_TZ).isoformat()
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        cursor = await db.execute("""
+            SELECT r.last_message_id
+            FROM daily_check_reminders r
+            LEFT JOIN daily_checks dc ON dc.shop_id = r.shop_id AND dc.check_date = r.check_date
+            WHERE r.last_message_id IS NOT NULL
+              AND (r.delete_message_at IS NULL OR r.delete_message_at <= ? OR dc.status IS NOT NULL)
+              AND (? IS NULL OR r.shop_id = ?)
+              AND (? IS NULL OR r.check_date = ?)
+        """, (now, shop_id, shop_id, check_date, check_date))
+        return [row[0] for row in await cursor.fetchall()]
+
+
+async def clear_daily_reminder_message(message_id: str):
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        await db.execute("""
+            UPDATE daily_check_reminders
+            SET last_message_id = NULL, delete_message_at = NULL
+            WHERE last_message_id = ?
+        """, (message_id,))
+        await db.commit()
+
 
 async def get_sign_check_shops():
     """Получает зарегистрированные магазины для опросов вывесок."""
